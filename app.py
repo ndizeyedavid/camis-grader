@@ -33,6 +33,7 @@ import webview
 
 import camis_grader as cg
 import notify
+import updater
 
 APP_NAME = "CAMIS Marks"
 APP_VERSION = "2.0.0"  # set by the release workflow from CHANGELOG.md
@@ -188,7 +189,8 @@ class Api:
         self._state: dict[str, Any] = {
             "phase": "idle",          # idle | waiting | review | filling | done | error
             "browser": "closed",      # closed | opening | open
-            "file": None,
+            "file": None,             # summary of the chosen file(s), combined
+            "files": [],              # one entry per chosen file
             "fileError": None,
             "loading": None,
             "notice": None,
@@ -201,8 +203,11 @@ class Api:
             "error": None,
             "version": APP_VERSION,
             "notifications": self._settings.get("notifications", True),
+            "update": None,
         }
-        self._workbook: Optional[cg.MarksWorkbook] = None
+        self._workbooks: list[cg.MarksWorkbook] = []
+        self._workbook: Optional[cg.MarksWorkbook] = None  # the combined workbook
+        self._update: Optional[dict[str, Any]] = None
         self._table: Optional[dict[str, Any]] = None
         self._site: list[cg.SiteStudent] = []
         self._columns: list[dict[str, Any]] = []
@@ -219,6 +224,7 @@ class Api:
         self._ctx: Any = None
         self._ctx_closed = True
         threading.Thread(target=self._worker, name="browser", daemon=True).start()
+        threading.Thread(target=self._update_loop, name="updates", daemon=True).start()
 
     # ------------------------------------------------------------ state
     def _snapshot(self) -> dict[str, Any]:
@@ -276,17 +282,18 @@ class Api:
         result = self._window.create_file_dialog(
             dialog,
             directory=str(start if start.is_dir() else Path.home()),
+            allow_multiple=True,
             file_types=("Excel files (*.xls;*.xlsx;*.xlsm)", "All files (*.*)"),
         )
         if not result:
             return self._snapshot()
-        path = result[0] if isinstance(result, (list, tuple)) else result
-        return self._load_file(Path(path))
+        paths = list(result) if isinstance(result, (list, tuple)) else [result]
+        return self._add_files([Path(p) for p in paths])
 
     def use_recent(self, index: int) -> dict[str, Any]:
         recent = self._state.get("recent") or []
         if 0 <= index < len(recent):
-            return self._load_file(Path(recent[index]["path"]))
+            return self._add_files([Path(recent[index]["path"])])
         return self._snapshot()
 
     def _on_drop(self, event: dict[str, Any]) -> None:
@@ -295,39 +302,77 @@ class Api:
             paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
         except Exception:
             paths = []
-        if not paths:
-            return
-        if self._phase() in {"idle", "error"}:
-            self._load_file(Path(paths[0]))
+        if paths and self._phase() in {"idle", "error"}:
+            self._add_files([Path(p) for p in paths])
 
-    def _load_file(self, path: Path) -> dict[str, Any]:
-        if path.suffix.lower() not in EXCEL_SUFFIXES | {".htm", ".html"}:
-            return self._set(file=None, fileError=f"{path.name} is not an Excel file.", notice=None)
-        self._set(loading=path.name, fileError=None, notice=None)
+    def _add_files(self, paths: list[Path]) -> dict[str, Any]:
+        """Add one or more Excel files. Several files are added together."""
+        errors: list[str] = []
+        have = {str(w.path.resolve()).lower() for w in self._workbooks}
+        for path in paths:
+            if path.suffix.lower() not in EXCEL_SUFFIXES | {".htm", ".html"}:
+                errors.append(f"{path.name} is not an Excel file.")
+                continue
+            key = str(path.resolve()).lower()
+            if key in have:
+                continue
+            self._set(loading=path.name, fileError=None, notice=None)
+            try:
+                wb = cg.load_workbook(path)
+            except Exception as exc:
+                errors.append(f"{path.name}: {exc}")
+                continue
+            self._workbooks.append(wb)
+            have.add(key)
+        return self._refresh_files(fileError="\n\n".join(errors) or None)
+
+    def remove_file(self, index: int) -> dict[str, Any]:
+        if self._phase() in {"idle", "error"} and 0 <= index < len(self._workbooks):
+            self._workbooks.pop(index)
+        return self._refresh_files()
+
+    def clear_file(self) -> dict[str, Any]:
+        self._workbooks = []
+        return self._refresh_files()
+
+    @staticmethod
+    def _out_of(wb: cg.MarksWorkbook) -> str:
+        col = wb.mark_column or "?"
+        if wb.excel_max is not None and cg.format_number(wb.excel_max) not in col:
+            col += f" (out of {cg.format_number(wb.excel_max)})"
+        return col
+
+    def _refresh_files(self, fileError: Optional[str] = None) -> dict[str, Any]:
+        chosen = {str(w.path.resolve()).lower() for w in self._workbooks}
+        recent = [r for r in recent_excel_files(limit=8)
+                  if str(Path(r["path"]).resolve()).lower() not in chosen][:5]
+        files = [{"name": w.path.name, "students": len(w.students), "column": self._out_of(w),
+                  "subject": w.meta.get("Subject", "")} for w in self._workbooks]
+        base = dict(files=files, recent=recent, loading=None, notice=None, phase="idle", error=None)
+        if not self._workbooks:
+            self._workbook = None
+            return self._set(file=None, fileError=fileError, **base)
         try:
-            wb = cg.load_workbook(path)
+            wb = cg.combine_workbooks(self._workbooks)
         except Exception as exc:
             self._workbook = None
-            return self._set(file=None, fileError=str(exc), notice=None, phase="idle", loading=None)
+            return self._set(file=None, fileError="\n\n".join(filter(None, [fileError, str(exc)])), **base)
         self._workbook = wb
-        blanks = sum(1 for s in wb.students if not s.raw_mark.strip())
-        col = wb.mark_column or "?"
-        if wb.excel_max is not None and str(int(wb.excel_max) if wb.excel_max.is_integer() else wb.excel_max) not in col:
-            col += f" (out of {cg.format_number(wb.excel_max)})"
+        many = len(self._workbooks) > 1
+        missing = [{"name": st.name, "files": ", ".join(st.missing_in)}
+                   for st in wb.students if st.missing_in]
         info = {
-            "path": str(path),
-            "name": path.name,
+            "name": wb.path.name if not many else f"{len(self._workbooks)} files added together",
+            "combined": many,
             "subject": wb.meta.get("Subject", ""),
             "klass": wb.meta.get("Class/Term", ""),
             "students": len(wb.students),
-            "column": col,
-            "blanks": blanks,
+            "column": self._out_of(wb),
+            "blanks": 0 if many else sum(1 for st in wb.students if not st.raw_mark.strip()),
+            "missing": missing,
+            "warnings": [w for w in wb.warnings if "missing from" not in w],
         }
-        return self._set(file=info, fileError=None, notice=None, phase="idle", error=None, loading=None)
-
-    def clear_file(self) -> dict[str, Any]:
-        self._workbook = None
-        return self._set(file=None, fileError=None, notice=None, recent=recent_excel_files())
+        return self._set(file=info, fileError=fileError, **base)
 
     # ------------------------------------------------------------ flow
     def start(self) -> dict[str, Any]:
@@ -384,10 +429,11 @@ class Api:
 
     def next_file(self) -> dict[str, Any]:
         self._cancel.set()
+        self._workbooks = []
         self._workbook = None
         self._plan = None
-        return self._set(phase="idle", file=None, fileError=None, notice=None, review=None,
-                         result=None, progress=None, error=None, recent=recent_excel_files())
+        self._set(review=None, result=None, progress=None, push=False)
+        return self._refresh_files()
 
     def dismiss(self) -> dict[str, Any]:
         return self._set(phase="idle", error=None)
@@ -448,10 +494,22 @@ class Api:
         conflicts = statuses.count("conflict") + sum(
             1 for r in plan.records if r.status == "to-enter" and r.reason.startswith("replaced"))
         attention = len(attention_rows(plan))
+        by_row = {st.row_number: st for st in wb.students}
+
+        def note(rec: cg.ReportRecord) -> str:
+            bits = []
+            if cg.normalize_name(rec.excel_name) != cg.normalize_name(rec.site_name):
+                bits.append(f"excel: {rec.excel_name}")
+            st = by_row.get(rec.excel_row or -1)
+            if st and st.parts:
+                bits.append(" + ".join(st.parts))
+            if st and st.missing_in:
+                bits.append("missing from " + ", ".join(st.missing_in) + " (0)")
+            return " · ".join(bits)
+
         preview = [{"name": rec.site_name, "before": rec.site_mark_before
                     if cg.parse_cell_text(rec.site_mark_before)[0] != "empty" else "",
-                    "mark": rec.target_mark,
-                    "note": f"excel: {rec.excel_name}" if cg.normalize_name(rec.excel_name) != cg.normalize_name(rec.site_name) else ""}
+                    "mark": rec.target_mark, "note": note(rec)}
                    for rec, _site in plan.to_enter]
         excel_count = len(wb.students)
         review = {
@@ -473,6 +531,8 @@ class Api:
             "conflicts": conflicts,
             "overwrite": self._overwrite,
             "preview": preview,
+            "files": len(wb.sources) or 1,
+            "missing": sum(1 for st in wb.students if st.missing_in),
         }
         self._set(review=review)
 
@@ -735,6 +795,77 @@ class Api:
                 self._pw.stop()
         except Exception:
             pass
+
+    # ------------------------------------------------------------ updates
+    def _update_loop(self) -> None:
+        time.sleep(4)  # let the window open first
+        while True:
+            self._check_update()
+            time.sleep(12 * 3600)
+
+    def _check_update(self) -> None:
+        try:
+            found = updater.check(APP_VERSION)
+        except Exception as exc:  # offline, rate limited, ...: try again later
+            print(f"update check failed: {exc}")
+            return
+        if not found:
+            return
+        current = self._state.get("update") or {}
+        if current.get("stage") in {"downloading", "installing"} or current.get("dismissed") == found["version"]:
+            return
+        self._update = found
+        can_install = updater.is_installed() and bool(found.get("url"))
+        self._set(update={"version": found["version"], "notes": found["notes"][:1500],
+                          "canInstall": can_install, "stage": "available", "progress": 0, "error": None})
+        print(f"update available: {found['version']}")
+
+    def update_now(self) -> dict[str, Any]:
+        up = self._state.get("update")
+        if not up or self._update is None or up.get("stage") in {"downloading", "installing"}:
+            return self._snapshot()
+        if not up.get("canInstall"):
+            open_path(self._update.get("page") or updater.RELEASES_PAGE)
+            return self._snapshot()
+        if self._phase() in {"waiting", "filling"}:
+            return self._set(update={**up, "error": "Finish or cancel the marks first, then update."})
+        snap = self._set(update={**up, "stage": "downloading", "progress": 0, "error": None})
+        threading.Thread(target=self._do_update, name="update", daemon=True).start()
+        return snap
+
+    def _do_update(self) -> None:
+        last = [-1]
+
+        def progress(fraction: float) -> None:
+            pct = int(fraction * 100)
+            if pct != last[0]:
+                last[0] = pct
+                self._set(update={**self._state["update"], "progress": pct})
+
+        try:
+            setup = updater.download(self._update, DATA_DIR / "updates", progress)
+        except Exception as exc:
+            traceback.print_exc()
+            self._set(update={**self._state["update"], "stage": "available",
+                              "error": f"Update failed: {exc}"})
+            return
+        self._set(update={**self._state["update"], "stage": "installing", "progress": 100})
+        try:
+            updater.install(setup)
+        except Exception as exc:
+            traceback.print_exc()
+            self._set(update={**self._state["update"], "stage": "available",
+                              "error": f"Could not start the installer: {exc}"})
+            return
+        time.sleep(1.5)  # let the page show "installing", then step aside for the installer
+        if self._window is not None:
+            self._window.destroy()
+
+    def update_later(self) -> dict[str, Any]:
+        up = self._state.get("update")
+        if up and up.get("stage") == "available":
+            return self._set(update={**up, "stage": "hidden", "dismissed": up["version"]})
+        return self._snapshot()
 
     # ------------------------------------------------------------ lifecycle
     def _attach(self, window: webview.Window) -> None:

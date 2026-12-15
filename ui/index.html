@@ -218,6 +218,36 @@
   .big-check { color: var(--green); }
   .big-warn { color: var(--yellow); }
 
+  /* update bar */
+  .update {
+    display: flex; align-items: center; gap: 12px; padding: 8px 20px; flex: none;
+    border-bottom: 1px solid var(--border); background: var(--accent-soft); font-size: 12px;
+  }
+  .update .v { color: var(--accent); font-weight: 700; }
+  .update .msg { flex: 1; min-width: 0; color: var(--muted); font-family: var(--sans); font-size: 13px; }
+  .update .msg b { color: var(--text); font-weight: 600; }
+  .update .msg .err { color: var(--red); }
+  .update .btn { height: 28px; font-size: 12px; }
+  .update .btn.go { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  .update .btn.go:hover { background: var(--accent-hover); }
+  .update .mini { width: 120px; height: 4px; border-radius: 4px; background: var(--el); overflow: hidden; }
+  .update .mini > i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+  .notes { white-space: pre-wrap; font-family: var(--sans); font-size: 12px; color: var(--muted);
+    padding: 10px 20px 12px; border-bottom: 1px solid var(--border); background: var(--panel); max-height: 180px; overflow: auto; user-select: text; }
+
+  /* file list */
+  .row .idx { color: var(--accent); font-size: 12px; }
+  .row .x { color: var(--dim); cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+  .row .x:hover { color: var(--red); background: var(--el); }
+  .row.add { color: var(--muted); }
+  .row.add .plus { color: var(--accent); }
+  .row.add:hover { color: var(--text); }
+  .total { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 12px 16px; }
+  .total .k { color: var(--dim); }
+  .total b { color: var(--accent); font-weight: 700; }
+  .names { margin: 6px 0 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 12px; color: var(--text); }
+  .names li span { color: var(--dim); }
+
   /* status bar */
   footer {
     flex: none; display: flex; align-items: center; gap: 18px; height: 30px; padding: 0 20px;
@@ -237,6 +267,7 @@
     <div class="brand"><div class="glyph"></div><b>camis</b><span>marks</span></div>
     <div class="pill" id="browser"><i class="dot"></i><span>browser closed</span></div>
   </header>
+  <div id="updatebar"></div>
 
   <main><div class="wrap">
     <div class="steps" id="steps"></div>
@@ -283,53 +314,71 @@
         <h1><span class="spin" id="spin">⠋</span>Reading the file…</h1>
         <p class="lead">${esc(s.loading)}</p>`;
     }
+    const recentList = (label) => (s.recent && s.recent.length) ? `
+      <div class="label">${label}</div><div class="list">` +
+        s.recent.map((r, i) => `
+          <div class="row click" onclick="call('use_recent', ${i})">
+            <span class="chev">${s.files && s.files.length ? "+" : "▸"}</span><span class="grow">${esc(r.name)}</span>
+            <span class="meta">${esc(r.folder)} · ${esc(r.when)}</span>
+          </div>`).join("") + `</div>` : "";
+    const errBox = s.fileError ? `<div class="note err"><span class="ic">✕</span><div style="white-space:pre-wrap">${esc(s.fileError)}</div></div>` : "";
+    const noticeBox = s.notice ? `<div class="note warn"><span class="ic">!</span><div>${esc(s.notice)}</div></div>` : "";
+
     if (!s.file) {
-      let recent = "";
-      if (s.recent && s.recent.length) {
-        recent = `<div class="label">recent excel files</div><div class="list">` +
-          s.recent.map((r, i) => `
-            <div class="row click" onclick="call('use_recent', ${i})">
-              <span class="chev">▸</span><span class="grow">${esc(r.name)}</span>
-              <span class="meta">${esc(r.folder)} · ${esc(r.when)}</span>
-            </div>`).join("") + `</div>`;
-      }
       return `
         <h1>Fill CAMIS marks from your Excel sheet</h1>
         <p class="lead">Choose the marks file you downloaded. The app types the marks into CAMIS for you.</p>
         <div class="drop" onclick="call('pick_file')">
           <div class="arrow">↓</div>
           <div class="big">Drop the Excel file here</div>
-          <div class="small">or click to choose it · .xls / .xlsx</div>
+          <div class="small">or click to choose it · pick several files to add assignments together</div>
         </div>
-        ${s.fileError ? `<div class="note err"><span class="ic">✕</span><div>${esc(s.fileError)}</div></div>` : ""}
-        ${s.notice ? `<div class="note warn"><span class="ic">!</span><div>${esc(s.notice)}</div></div>` : ""}
-        ${recent}`;
+        ${errBox}${noticeBox}
+        ${recentList("recent excel files")}`;
     }
     const f = s.file;
     const open = s.browser === "open";
+    const many = f.combined;
+    const files = (s.files || []).map((x, i) => `
+      <div class="row">
+        <span class="idx">${String(i + 1).padStart(2, "0")}</span>
+        <span class="grow">${esc(x.name)}</span>
+        <span class="meta">${x.students} students · ${esc(x.column)}</span>
+        <span class="x" title="remove this file" onclick="call('remove_file', ${i})">✕</span>
+      </div>`).join("");
+    const missing = f.missing && f.missing.length ? `
+      <div class="note warn"><span class="ic">!</span><div>
+        ${plural(f.missing.length, "student is", "students are")} missing from a file. That assignment counts as <b>0</b>:
+        <ul class="names">${f.missing.slice(0, 8).map((m) => `<li>${esc(m.name)} <span>· not in ${esc(m.files)}</span></li>`).join("")}
+        ${f.missing.length > 8 ? `<li><span>+ ${f.missing.length - 8} more (listed in the preview)</span></li>` : ""}</ul>
+      </div></div>` : "";
+    const warns = (f.warnings || []).map((w) => `<div class="note warn"><span class="ic">!</span><div>${esc(w)}</div></div>`).join("");
+
     return `
       <h1>Ready to fill ${esc(f.subject || "marks")}</h1>
-      <p class="lead">Check this is the right file, then open the CAMIS page.</p>
-      <div class="panel card">
-        <div class="card-head">
-          <span class="name">${esc(f.name)}</span>
-          <button class="btn ghost" onclick="call('clear_file')">change</button>
-        </div>
-        <div class="kv">
-          ${f.subject ? `<span class="k">subject</span><span class="v">${esc(f.subject)}</span>` : ""}
-          ${f.klass ? `<span class="k">class</span><span class="v">${esc(f.klass)}</span>` : ""}
-          <span class="k">students</span><span class="v">${f.students}</span>
-          <span class="k">marks column</span><span class="v">${esc(f.column)}</span>
+      <p class="lead">${many
+        ? "The marks in these files will be added together for each student, then filled into CAMIS."
+        : "Check this is the right file, then open the CAMIS page. Add more files to add assignments together."}</p>
+      <div class="list">
+        ${files}
+        <div class="row click add" onclick="call('pick_file')">
+          <span class="plus">+</span><span class="grow">add another file</span>
+          <span class="meta">for subjects with several assignments</span>
         </div>
       </div>
+      ${many ? `<div class="panel total"><span class="k">total</span><span>${f.students} students · marks <b>${esc(f.column)}</b></span></div>`
+             : (f.klass ? `<div class="panel total"><span class="k">class</span><span>${esc(f.klass)}</span></div>` : "")}
+      ${warns}${missing}
       ${f.blanks ? `<div class="note"><span class="ic">i</span><div>${plural(f.blanks, "student has", "students have")} no mark in the file. They will get <b>0</b>.</div></div>` : ""}
-      ${s.notice ? `<div class="note warn"><span class="ic">!</span><div>${esc(s.notice)}</div></div>` : ""}
+      ${errBox}${noticeBox}
       <div class="actions">
         <button class="btn primary" data-primary onclick="call('start')">${open ? "Find the marks page" : "Open CAMIS"} <kbd>↵</kbd></button>
+        <button class="btn ghost" onclick="call('clear_file')">start over</button>
       </div>
       <div class="hint">${open
         ? "In the browser, open the marks page for this class. The app continues on its own when it sees the table."
-        : "A browser window will open. Log in, then open the marks page for this class."}</div>`;
+        : "A browser window will open. Log in, then open the marks page for this class."}</div>
+      ${recentList("add a recent file")}`;
   }
 
   function viewWaiting(s) {
@@ -363,6 +412,8 @@
     const scale = r.factor !== 1 ? `
       <div class="scale">marks are converted: excel <b>/${esc(r.excelMax)}</b> <span class="arrow-to">→</span> camis <b>/${esc(r.siteMax)}</b> <span>(×${esc(r.factorText)})</span></div>` : "";
 
+    const miss = r.missing ? `
+      <div class="note"><span class="ic">i</span><div>${plural(r.missing, "student is", "students are")} missing from one of the files. That assignment counts as <b>0</b> (see the preview).</div></div>` : "";
     const low = r.lowMatch ? `
       <div class="note warn"><span class="ic">!</span><div>Only <b>${r.matched}</b> of ${r.excelCount} students in the file were found on this page. Is the browser showing the right class?</div></div>` : "";
 
@@ -380,10 +431,10 @@
     const n = r.toEnter;
     return `
       <h1>Found ${plural(r.siteCount, "student")} on the page</h1>
-      <p class="lead">${r.matched} of ${r.excelCount} students in your file matched. Check the numbers, then fill.</p>
+      <p class="lead">${r.matched} of ${r.excelCount} students in your ${r.files > 1 ? `${r.files} files` : "file"} matched. Check the numbers, then fill.</p>
       ${cols}
       ${scale}
-      ${low}
+      ${low}${miss}
       <div class="label">what will happen</div>
       <div class="stats">
         <div class="panel stat ${n ? "accent" : "zero"}"><div class="num">${n}</div><div class="cap">marks to fill</div></div>
@@ -469,9 +520,31 @@
   /* ------------------------------------------------------------------ */
   const PHASE_TEXT = { idle: "ready", waiting: "waiting for camis", review: "check before filling", filling: "filling marks", done: "finished", error: "error" };
 
+  let notesOpen = false;
+  function renderUpdate(u) {
+    const bar = document.getElementById("updatebar");
+    if (!u || u.stage === "hidden") { bar.innerHTML = ""; return; }
+    let body;
+    if (u.stage === "downloading") {
+      body = `<span class="msg">Downloading <b>v${esc(u.version)}</b>… ${u.progress}%</span>
+              <span class="mini"><i style="width:${u.progress}%"></i></span>`;
+    } else if (u.stage === "installing") {
+      body = `<span class="msg">Installing <b>v${esc(u.version)}</b>. The app will close and open again in a moment.</span>`;
+    } else {
+      body = `<span class="msg">A new version, <b>v${esc(u.version)}</b>, is ready.
+                ${u.error ? `<span class="err">${esc(u.error)}</span>` : ""}</span>
+              ${u.notes ? `<button class="btn ghost" onclick="notesOpen=!notesOpen; renderUpdate(S.update)">${notesOpen ? "hide" : "what's new"}</button>` : ""}
+              <button class="btn ghost" onclick="call('update_later')">later</button>
+              <button class="btn go" onclick="call('update_now')">${u.canInstall ? "Update now" : "Download"}</button>`;
+    }
+    bar.innerHTML = `<div class="update"><span class="v">↑</span>${body}</div>` +
+      (notesOpen && u.notes && u.stage === "available" ? `<div class="notes">${esc(u.notes)}</div>` : "");
+  }
+
   function render(s) {
     const prev = S;
     S = s;
+    renderUpdate(s.update);
     const b = document.getElementById("browser");
     const bState = { closed: ["", "browser closed"], opening: ["busy", "opening browser…"], open: ["on", "browser open"] }[s.browser] || ["", s.browser];
     b.innerHTML = `<i class="dot ${bState[0]}"></i><span>${bState[1]}</span>`;
