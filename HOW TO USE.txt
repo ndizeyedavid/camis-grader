@@ -11,6 +11,9 @@ THE 3 STEPS
 1. CHOOSE THE FILE
    Drop your Excel marks file on the app, click to choose it, or click one of
    the recent files the app shows you.
+   Several assignments for one subject? Add each file ("add another file").
+   The marks are added together for each student: 7/10 + 15/20 = 22/30.
+   A student missing from one file gets 0 for it; the app shows who.
 
 2. OPEN CAMIS
    Click "Open CAMIS". A browser window opens.
@@ -40,6 +43,8 @@ GOOD TO KNOW
   app's taskbar button blinks) when the marks page is found, when the marks
   are done, or when something needs you. Turn them off with
   "notifications: on" at the bottom of the app.
+- When a new version is out, a bar at the top says so. Click "Update now":
+  the app downloads it, installs it and opens again by itself.
 - Every run saves a report in Documents\CAMIS Reports
   (click "reports folder" at the bottom of the app).
 

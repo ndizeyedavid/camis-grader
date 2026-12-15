@@ -43,6 +43,8 @@ for you. You check the result and submit.
 | **Safe by default** | Marks already in CAMIS are never replaced unless you switch it on. Locked cells and absence reasons are left alone. |
 | **Preview first** | See how many marks will be filled, which are already correct and which need you, before anything is typed. |
 | **Clear follow up** | Students it could not fill are listed with the exact mark to type by hand. |
+| **Several assignments** | Add two or more files and the marks are summed per student (7/10 + 15/20 = 22/30) before conversion. Students missing from a file get 0 for it and are listed. |
+| **One-click updates** | The app checks for new releases and installs them in one click, verified against the SHA-256 checksum GitHub publishes. |
 | **Notifications** | A Windows notification tells you when the page is found, when marks are saved, or when something needs you. |
 | **Reports** | Every run is saved as a text and CSV report in `Documents\CAMIS Reports`. |
 | **Stays logged in** | The browser keeps its own profile, so you log in once. Your personal browser is never touched. |
@@ -68,7 +70,7 @@ Prefer not to install? Download the **Portable** zip, unzip it anywhere and run 
 
 **1. Choose the file**
 
-Drop the Excel file on the window, click to browse, or pick one of the recent files the app finds in Downloads.
+Drop the Excel file on the window, click to browse, or pick one of the recent files the app finds in Downloads. Add more files to sum several assignments.
 
 </td>
 <td width="33%" valign="top">
@@ -116,6 +118,7 @@ app.py              Desktop app: pywebview window and a single browser worker th
 ui/index.html       The interface (HTML, CSS and JavaScript, works offline)
 camis_grader.py     Engine: reads the workbook, reads the CAMIS table, matches, types, saves, reports
 notify.py           Native Windows notifications and taskbar flashing
+updater.py          Checks GitHub Releases, downloads and verifies the installer, runs it silently
 flatten_lesson.py   Repairs split frameset exports into one file
 build_exe.py        PyInstaller build
 installer/          Inno Setup script for the Windows installer
@@ -189,6 +192,11 @@ Releases are fully automated by [GitHub Actions](.github/workflows/release.yml).
 The workflow reads the newest version, builds the app on Windows, packages the installer and a
 portable zip, and publishes them as release `v2.1.0` with the changelog section as release notes.
 If that version was already released, nothing happens.
+
+Installed copies of the app notice the new release on their next start (and every 12 hours while
+open) and show an **Update now** bar. The update downloads `CAMIS-Marks-Setup-x.y.z.exe` from the
+release, checks it against GitHub's SHA-256 digest, installs it silently and reopens the app.
+The portable zip cannot replace itself, so it offers a download link instead.
 
 ## Privacy
 
