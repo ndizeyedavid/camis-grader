@@ -109,6 +109,9 @@ class ExcelStudent:
     name: str
     raw_mark: str
     mark: Optional[float]
+    # Only set for a combined workbook: one entry per source file.
+    parts: list[str] = field(default_factory=list)
+    missing_in: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -120,6 +123,11 @@ class MarksWorkbook:
     students: list[ExcelStudent]
     mark_column: str = ""
     warnings: list[str] = field(default_factory=list)
+    sources: list["MarksWorkbook"] = field(default_factory=list)
+
+    @property
+    def file_names(self) -> str:
+        return " + ".join(w.path.name for w in self.sources) if self.sources else self.path.name
 
 
 @dataclass
@@ -576,6 +584,107 @@ def load_workbook(path: Path, mark_column: Optional[str] = None) -> MarksWorkboo
         except RuntimeError:
             return parse_xlsx_workbook(path, mark_column)
     raise RuntimeError(f"Unsupported workbook type: {path.suffix}")
+
+
+def combine_workbooks(workbooks: list[MarksWorkbook]) -> MarksWorkbook:
+    """Add several assignments together into one workbook.
+
+    Marks are added and so are the maximums: 7/10 + 15/20 gives 22/30, which
+    is then converted to the CAMIS column like any single file. A student who
+    is missing from one file gets 0 for it and is remembered in ``missing_in``.
+    Students are matched across files the same way they are matched to the
+    CAMIS page: exact name, then student ID, then a close spelling.
+    """
+    if not workbooks:
+        raise RuntimeError("No workbook to combine.")
+    if len(workbooks) == 1:
+        return workbooks[0]
+    no_max = [w.path.name for w in workbooks if not w.excel_max]
+    if no_max:
+        raise RuntimeError(
+            "These files don't say what their marks are out of, so they can't be added: "
+            + ", ".join(no_max)
+            + ". The marks column should be named like 'Marks/10 pts'."
+        )
+
+    labels = [w.path.stem for w in workbooks]
+    merged: list[dict[str, Any]] = []  # {"name", "id", "marks": {file_index: float|None}, "raw": {...}}
+
+    for fi, wb in enumerate(workbooks):
+        if fi == 0:
+            mapping: dict[int, int] = {}
+        else:
+            known = [
+                SiteStudent(index=i, name=m["name"], number=m["id"], cells=[])
+                for i, m in enumerate(merged)
+            ]
+            mapping, _ = match_students(wb.students, known, min_similarity=0.80, margin=0.08)
+        for si, student in enumerate(wb.students):
+            target = mapping.get(si)
+            if target is None:
+                merged.append({"name": student.name, "id": student.student_id, "marks": {}, "raw": {}})
+                target = len(merged) - 1
+            entry = merged[target]
+            if not entry["id"] and student.student_id:
+                entry["id"] = student.student_id
+            entry["marks"][fi] = student.mark
+            entry["raw"][fi] = student.raw_mark
+
+    students: list[ExcelStudent] = []
+    missing_count = 0
+    for row, entry in enumerate(merged, start=1):
+        parts: list[str] = []
+        missing: list[str] = []
+        total: Optional[float] = 0.0
+        for fi in range(len(workbooks)):
+            if fi not in entry["marks"]:
+                missing.append(labels[fi])
+                parts.append("0")
+                continue
+            value = entry["marks"][fi]
+            if value is None:
+                total = None
+                parts.append(entry["raw"][fi] or "?")
+            else:
+                if total is not None:
+                    total += value
+                parts.append(format_number(value))
+        if missing:
+            missing_count += 1
+        students.append(
+            ExcelStudent(
+                row_number=row,
+                student_id=entry["id"],
+                name=entry["name"],
+                raw_mark=" + ".join(parts),
+                mark=total,
+                parts=parts,
+                missing_in=missing,
+            )
+        )
+
+    first = workbooks[0]
+    warnings = []
+    subjects = {w.meta.get("Subject", "").strip().lower() for w in workbooks if w.meta.get("Subject")}
+    if len(subjects) > 1:
+        warnings.append("These files are for different subjects. Check you picked the right ones.")
+    if missing_count:
+        warnings.append(
+            f"{missing_count} student(s) are missing from at least one file; "
+            "the missing assignment counts as 0."
+        )
+    total_max = sum(w.excel_max or 0 for w in workbooks)
+    return MarksWorkbook(
+        path=first.path,
+        sheet_name=" + ".join(w.sheet_name or w.path.stem for w in workbooks),
+        meta=dict(first.meta),
+        excel_max=total_max,
+        students=students,
+        mark_column=" + ".join(f"/{format_number(w.excel_max or 0)}" for w in workbooks)
+        + f" = /{format_number(total_max)}",
+        warnings=warnings,
+        sources=list(workbooks),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1080,6 +1189,8 @@ def plan_entries(
             excel_name=student.name,
             excel_mark=student.raw_mark or "0 (blank)",
         )
+        if student.missing_in:
+            record.reason = "missing from " + ", ".join(student.missing_in) + " (counted as 0)"
         records.append(record)
         if student.mark is not None and student.mark >= 0:
             # Shown in "do these by hand" lists, already on the CAMIS scale.
@@ -1218,7 +1329,7 @@ def write_report(
     lines.append("CAMIS MARKS ENTRY REPORT")
     lines.append("=" * 78)
     lines.append(f"Generated       : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append(f"Excel file      : {workbook.path.name}")
+    lines.append(f"Excel file(s)   : {workbook.file_names}")
     lines.append(f"Worksheet       : {workbook.sheet_name or '(unknown)'}")
     lines.append(f"Subject         : {workbook.meta.get('Subject', '(unknown)')}")
     lines.append(f"Class/Term      : {workbook.meta.get('Class/Term', '(unknown)')}")
